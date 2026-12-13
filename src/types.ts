@@ -145,6 +145,13 @@ export interface StreamingTranscriptionResult {
    * final's, and its `word_alternatives` index this frame's text.
    */
   revises_final?: boolean;
+  /**
+   * Set on a `revises_final` frame whose text spans more than its own turn:
+   * the number of finals it replaces, the turn's own and the ones right
+   * before it (2 when a turn resumed a short final's sentence). Replace that
+   * many finals with its `partial_text`; absent when it revises one final.
+   */
+  revised_finals?: number;
   turn_end_reason?:
     | 'client_end_of_speech'
     | 'model_end_of_turn'
