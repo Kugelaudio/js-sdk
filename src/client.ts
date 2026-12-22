@@ -110,7 +110,12 @@ function appendSdkQuery(url: string): string {
  * (Turbopack/Webpack).
  */
 function createWs(WS: typeof WebSocket, url: string, credential: SocketCredential): WebSocket {
-  const ws = newWebSocket(WS, url, credential.headers);
+  let ws: WebSocket;
+  try {
+    ws = newWebSocket(WS, url, credential.headers);
+  } catch {
+    throw ttsSocketError('Could not create KugelAudio WebSocket. Check the TTS endpoint configuration.').error;
+  }
   // Keeps a refused upgrade's `x-request-id` (contract "Request-ID correlation").
   captureHandshakeRejection(ws);
   return ws;
@@ -140,11 +145,21 @@ function openAfterLoad(
 }
 
 /**
- * What an `onerror` before OPEN actually carries: the kept rejection response
- * when the upgrade was refused, else the transport error.
+ * Build the caller's error from safe text and typed refusal metadata. Raw
+ * transport exceptions and events can retain an authenticated URL in fields
+ * such as cause, url, and target, so never attach them to the returned error.
  */
-function handshakeFailureOf(ws: WebSocket, event: unknown): unknown {
-  return handshakeRejectionOf(ws) ?? (event as { error?: unknown } | null)?.error ?? event;
+function ttsSocketError(
+  fallback: string,
+  ws?: WebSocket,
+  event?: unknown,
+): { error: KugelAudioError; refused: boolean } {
+  if (ws) {
+    const failure = handshakeRejectionOf(ws) ?? (event as { error?: unknown } | null)?.error ?? event;
+    const refusal = classifyWsHandshakeError(failure, (detail) => detail.replace(/\?[^\s"<>]+/g, ''));
+    if (refusal) return { error: refusal, refused: true };
+  }
+  return { error: new ConnectionError(fallback), refused: false };
 }
 
 /** WebSocket OPEN readyState constant. */
@@ -856,15 +871,13 @@ class TTSResource {
 
       ws.onerror = (event: unknown) => {
         deadline.failed();
-        const typed = classifyWsHandshakeError(handshakeFailureOf(ws, event));
-        op?.markStage(typed ? 'handshake' : 'connecting');
-        reject(
-          typed ??
-            new ConnectionError(
-              `Could not establish KugelAudio WebSocket connection to ${url}. ` +
-                'Check network connectivity.',
-            ),
+        const { error, refused } = ttsSocketError(
+          'Could not establish KugelAudio WebSocket connection. Check network connectivity.',
+          ws,
+          event,
         );
+        op?.markStage(refused ? 'handshake' : 'connecting');
+        reject(error);
         // Master: drop the rejected upgrade's transport rather than leaking it.
         ws.close();
       };
@@ -1019,7 +1032,7 @@ class TTSResource {
 
     ws.onerror = () => {
       // Reject all pending requests
-      const error = new ConnectionError(
+      const { error } = ttsSocketError(
         'KugelAudio WebSocket connection error. Check network connectivity.',
       );
       for (const [id, pending] of [...this.pendingRequests]) {
@@ -1215,13 +1228,12 @@ class TTSResource {
 
       ws.onerror = (event: unknown) => {
         deadline.failed();
-        const handshake = opened ? null : classifyWsHandshakeError(handshakeFailureOf(ws, event));
-        if (!opened) op?.markStage(handshake ? 'handshake' : 'connecting');
-        const error =
-          handshake ??
-          new ConnectionError(
-            'KugelAudio WebSocket connection error. Check network connectivity.',
-          );
+        const { error, refused } = ttsSocketError(
+          'KugelAudio WebSocket connection error. Check network connectivity.',
+          opened ? undefined : ws,
+          event,
+        );
+        if (!opened) op?.markStage(refused ? 'handshake' : 'connecting');
         callbacks.onError?.(error);
         settled = true;
         reject(error);
@@ -1598,9 +1610,14 @@ class MultiContextSession {
       return ops;
     };
 
-    let credential: SocketCredential;
+    let ws: WebSocket;
     try {
-      credential = socketCredential(this.client);
+      const credential = socketCredential(this.client);
+      let url = withCredentialQuery(`${wsUrl}/ws/tts/multi`, credential);
+      if (this.client.isToken && this.client.orgId !== undefined) {
+        url += `${url.includes('?') ? '&' : '?'}org_id=${this.client.orgId}`;
+      }
+      ws = createWs(WS, appendSdkQuery(url), credential);
     } catch (error) {
       // A pre-open error rejects (it must not throw at the call) and settles its ops.
       for (const op of preOpenOps()) {
@@ -1610,13 +1627,7 @@ class MultiContextSession {
       return Promise.reject(error);
     }
 
-    let url = withCredentialQuery(`${wsUrl}/ws/tts/multi`, credential);
-    if (this.client.isToken && this.client.orgId !== undefined) {
-      url += `${url.includes('?') ? '&' : '?'}org_id=${this.client.orgId}`;
-    }
-    url = appendSdkQuery(url);
-    this.ws = createWs(WS, url, credential);
-    const ws = this.ws;
+    this.ws = ws;
 
     ws.onmessage = (event: { data: unknown }) => {
       try {
@@ -1768,16 +1779,14 @@ class MultiContextSession {
 
       ws.onerror = (event: unknown) => {
         deadline.failed();
-        const handshake = opened ? null : classifyWsHandshakeError(handshakeFailureOf(ws, event));
-        const err =
-          handshake ??
-          new ConnectionError(
-            'KugelAudio multi-context WebSocket connection error. ' +
-              'Check network connectivity.',
-          );
+        const { error: err, refused } = ttsSocketError(
+          'KugelAudio multi-context WebSocket connection error. Check network connectivity.',
+          opened ? undefined : ws,
+          event,
+        );
         if (!opened) {
           for (const op of preOpenOps()) {
-            op.markStage(handshake ? 'handshake' : 'connecting');
+            op.markStage(refused ? 'handshake' : 'connecting');
             op.fail(err);
           }
           reject(err);
@@ -2336,9 +2345,14 @@ class StreamingSession {
 
     const preOpenOp = (): Operation | null => connectOp ?? this.turnOp;
 
-    let credential: SocketCredential;
+    let ws: WebSocket;
     try {
-      credential = socketCredential(this.client);
+      const credential = socketCredential(this.client);
+      let url = withCredentialQuery(`${wsUrl}/ws/tts/stream`, credential);
+      if (this.client.isToken && this.client.orgId !== undefined) {
+        url += `${url.includes('?') ? '&' : '?'}org_id=${this.client.orgId}`;
+      }
+      ws = createWs(WS, appendSdkQuery(url), credential);
     } catch (error) {
       // A pre-open error rejects (it must not throw at the call) and settles its op.
       const op = preOpenOp();
@@ -2348,13 +2362,7 @@ class StreamingSession {
       return Promise.reject(error);
     }
 
-    let url = withCredentialQuery(`${wsUrl}/ws/tts/stream`, credential);
-    if (this.client.isToken && this.client.orgId !== undefined) {
-      url += `${url.includes('?') ? '&' : '?'}org_id=${this.client.orgId}`;
-    }
-    url = appendSdkQuery(url);
-    this.ws = createWs(WS, url, credential);
-    const ws = this.ws;
+    this.ws = ws;
 
     ws.onmessage = (event: { data: unknown }) => {
       try {
@@ -2451,16 +2459,14 @@ class StreamingSession {
 
       ws.onerror = (event: unknown) => {
         deadline.failed();
-        const handshake = opened ? null : classifyWsHandshakeError(handshakeFailureOf(ws, event));
-        const err =
-          handshake ??
-          new ConnectionError(
-            'KugelAudio streaming WebSocket connection error. ' +
-              'Check network connectivity.',
-          );
+        const { error: err, refused } = ttsSocketError(
+          'KugelAudio streaming WebSocket connection error. Check network connectivity.',
+          opened ? undefined : ws,
+          event,
+        );
         if (!opened) {
           const op = preOpenOp();
-          op?.markStage(handshake ? 'handshake' : 'connecting');
+          op?.markStage(refused ? 'handshake' : 'connecting');
           op?.fail(err);
           reject(err);
         }

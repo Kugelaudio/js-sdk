@@ -399,7 +399,10 @@ export function classifyWsClose(
  * (not 401), so we treat 403 here as an auth failure — HTTP API callers
  * keep the generic 403 semantics via {@link classifyHttpError}.
  */
-export function classifyWsHandshakeError(err: unknown): KugelAudioError | null {
+export function classifyWsHandshakeError(
+  err: unknown,
+  sanitizeDetail?: (detail: string) => string,
+): KugelAudioError | null {
   if (!err || typeof err !== 'object') return null;
   const e = err as {
     message?: unknown;
@@ -428,11 +431,12 @@ export function classifyWsHandshakeError(err: unknown): KugelAudioError | null {
   const requestId = header('x-request-id');
   const rawRetry = header('retry-after');
   const opts: { requestId?: string; retryAfter?: number } = {};
-  if (requestId) opts.requestId = requestId;
+  if (requestId) opts.requestId = sanitizeDetail?.(requestId) ?? requestId;
   if (rawRetry && Number.isFinite(Number(rawRetry))) opts.retryAfter = Number(rawRetry);
 
   if (status === 403) {
     return new AuthenticationError(undefined, opts);
   }
-  return build(status, undefined, typeof e.message === 'string' ? e.message : '', opts);
+  const message = typeof e.message === 'string' ? e.message : '';
+  return build(status, undefined, sanitizeDetail?.(message) ?? message, opts);
 }

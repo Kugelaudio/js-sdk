@@ -11,6 +11,7 @@ import { KugelAudio } from './client';
 import { ConnectionError, KugelAudioError, RateLimitError, ServerRestartingError, ValidationError } from './errors';
 import * as runtime from './node-runtime';
 import { parseSessionUsage } from './types';
+import * as websocket from './websocket';
 
 // ---------------------------------------------------------------------------
 // Minimal WebSocket mock
@@ -25,7 +26,7 @@ interface MockWs {
   readyState: number;
   onopen: (() => void) | null;
   onmessage: WsListener | null;
-  onerror: (() => void) | null;
+  onerror: ((event?: unknown) => void) | null;
   onclose: WsCloseListener | null;
   send: ReturnType<typeof vi.fn>;
   close: ReturnType<typeof vi.fn>;
@@ -2367,4 +2368,88 @@ describe('stream() closes with no final frame', () => {
     await expect(pending).rejects.toBeInstanceOf(ConnectionError);
     await expect(pending).rejects.toThrow(/before ready \(code 1011\)/);
   }, 2000);
+});
+
+describe('TTS WebSocket connection errors', () => {
+  describe.each([
+    { isToken: true, queryParam: 'token' },
+    { isToken: false, queryParam: 'api_key' },
+  ])('with a $queryParam query credential', ({ isToken, queryParam }) => {
+    const options = { text: 'hi', voiceId: 1, language: 'en' };
+    const apiKey = 'test.credential.value';
+
+    describe.each([
+      { label: 'pooled', pool: true },
+      { label: 'unpooled', pool: false },
+    ])('$label stream', ({ pool }) => {
+      it.each([
+        { label: 'a transport error', refused: false },
+        { label: 'an upgrade refusal', refused: true },
+      ])('omits the query from $label', async ({ refused }) => {
+        const browser = vi.spyOn(runtime, 'isNodeJs').mockReturnValue(false);
+        const client = new KugelAudio({ apiKey, isToken, telemetry: false });
+        try {
+          const pending = client.tts.stream(options, {}, pool);
+          const { url } = mockWs;
+          expect(new URL(url).searchParams.get(queryParam)).toBe(apiKey);
+          const error = Object.assign(new Error(
+            refused ? `Unexpected server response: 429 for ${url}` : `Could not reach ${url}`,
+          ), {
+            cause: { url },
+            url,
+            ...(refused && { headers: { 'x-request-id': 'test-request', 'retry-after': '2' } }),
+          });
+          mockWs.onerror?.({ error, target: mockWs });
+
+          await expect(pending).rejects.toBeInstanceOf(refused ? RateLimitError : ConnectionError);
+          await expect(pending).rejects.not.toHaveProperty('message', expect.stringContaining('?'));
+          await expect(pending).rejects.not.toHaveProperty('stack', expect.stringContaining(apiKey));
+          for (const field of ['cause', 'url', 'target']) {
+            await expect(pending).rejects.not.toHaveProperty(field);
+          }
+          if (refused) {
+            await expect(pending).rejects.toMatchObject({ requestId: 'test-request', retryAfter: 2, statusCode: 429 });
+          }
+        } finally {
+          client.close();
+          browser.mockRestore();
+        }
+      });
+    });
+
+    it.each<[string, (client: KugelAudio) => Promise<void>]>([
+      ['pooled stream', (client) => client.tts.stream(options, {})],
+      ['unpooled stream', (client) => client.tts.stream(options, {}, false)],
+      ['streaming session', (client) => client.tts.streamingSession({}, {}).connect()],
+      ['multi-context session', (client) => client.tts.createMultiContextSession().connect({})],
+    ])('sanitizes a %s constructor failure', async (_entryPoint, connect) => {
+      const constructor = vi.fn(function (url: string) {
+        throw Object.assign(new SyntaxError(`Invalid URL: ${url}`), {
+          cause: { input: url },
+          target: { url },
+          url,
+        });
+      });
+      const transport = vi.spyOn(websocket, 'getWebSocket')
+        .mockReturnValue(constructor as unknown as typeof WebSocket);
+      const browser = vi.spyOn(runtime, 'isNodeJs').mockReturnValue(false);
+      const client = new KugelAudio({ apiKey, isToken, ttsUrl: 'ingress.local', telemetry: false });
+      try {
+        const pending = connect(client);
+        await expect(pending).rejects.toBeInstanceOf(ConnectionError);
+        await expect(pending).rejects.toThrow('Could not create KugelAudio WebSocket.');
+        for (const field of ['cause', 'url', 'target']) {
+          await expect(pending).rejects.not.toHaveProperty(field);
+        }
+        await expect(pending).rejects.not.toHaveProperty('stack', expect.stringContaining(apiKey));
+        expect(constructor).toHaveBeenCalledExactlyOnceWith(
+          expect.stringContaining(`?${queryParam}=${apiKey}&`),
+        );
+      } finally {
+        client.close();
+        browser.mockRestore();
+        transport.mockRestore();
+      }
+    });
+  });
 });
