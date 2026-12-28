@@ -29,14 +29,14 @@ export interface WordAlternatives {
   alternatives: SpellingAlternative[];
 }
 
-/** A stretch of one speaker's speech in a turn, in seconds of the stream. */
+/** A stretch of one speaker's speech, in seconds of the stream or recording. */
 export interface SpeakerSegment {
   speaker: string;
   start_s: number;
   end_s: number;
 }
 
-/** One speaker's words in a closed turn; `speaker` is `null` when no speech was heard. */
+/** One speaker's words in a closed turn or a recording; `speaker` is `null` when no speaker was heard. */
 export interface SpeakerPart {
   speaker: string | null;
   text: string;
@@ -54,6 +54,10 @@ export interface TranscriptionResponse {
   model: string;
   model_revision?: string;
   word_alternatives: WordAlternatives[];
+  /** With `speakerLabels`: who spoke when in the recording. */
+  speaker_segments?: SpeakerSegment[];
+  /** With `speakerLabels`: the transcript split wherever the speaker changes. */
+  speaker_parts?: SpeakerPart[];
   [key: string]: unknown;
 }
 
@@ -76,6 +80,11 @@ export interface TranscribeOptions {
    * project; `[]` applies none.
    */
   dictionaryIds?: number[];
+  /**
+   * `true` labels who is talking: the result gets `speaker_segments` and
+   * `speaker_parts`. Takes longer than a plain transcription.
+   */
+  speakerLabels?: boolean;
 }
 
 export interface StreamingTranscriptionConfig {

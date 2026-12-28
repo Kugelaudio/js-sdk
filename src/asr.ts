@@ -269,6 +269,9 @@ export class ASRResource {
       const values = options.dictionaryIds.length > 0 ? options.dictionaryIds.map(String) : [''];
       for (const value of values) form.append('dictionary_ids', value);
     }
+    if (options.speakerLabels !== undefined) {
+      form.append('speaker_labels', String(options.speakerLabels));
+    }
     return this.client.requestMultipart<TranscriptionResponse>('POST', TRANSCRIBE_PATH, form);
   }
 

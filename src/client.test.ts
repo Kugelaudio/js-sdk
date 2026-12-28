@@ -1803,6 +1803,28 @@ describe('ASRResource', () => {
     vi.unstubAllGlobals();
   });
 
+  it('sends speaker_labels only when set and returns the labelled parts', async () => {
+    const parts = [{ speaker: 'S1', text: 'Hi.', start_s: 0, end_s: 0.9 }];
+    const fetchMock = vi.fn().mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ text: 'Hi.', transcript: 'Hi.', speaker_parts: parts }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const client = new KugelAudio({ apiKey: 'test-key-xxx' });
+    const audio = new Blob(['RIFFdata'], { type: 'audio/wav' });
+
+    const result = await client.asr.transcribe({ audio, speakerLabels: true });
+    await client.asr.transcribe({ audio });
+
+    expect(result.speaker_parts).toEqual(parts);
+    expect((fetchMock.mock.calls[0][1].body as FormData).get('speaker_labels')).toBe('true');
+    expect((fetchMock.mock.calls[1][1].body as FormData).has('speaker_labels')).toBe(false);
+    vi.unstubAllGlobals();
+  });
+
   it('sends an empty dictionary selection as one empty dictionary_ids field', async () => {
     // Repeated form fields cannot carry []; one empty dictionary_ids field is
     // the multipart spelling of "no dictionaries". Dropping it would apply
