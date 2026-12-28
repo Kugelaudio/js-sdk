@@ -1,3 +1,5 @@
+## [kugelaudio-v1.10.0](https://github.com/Kugelaudio/KugelAudio/compare/js-sdk-v1.9.1...js-sdk-v1.10.0) (2026-12-28)
+
 ## [kugelaudio-v1.9.1](https://github.com/Kugelaudio/KugelAudio/compare/js-sdk-v1.9.0...js-sdk-v1.9.1) (2026-11-25)
 
 ## [kugelaudio-v1.9.0](https://github.com/Kugelaudio/KugelAudio/compare/js-sdk-v1.8.0...js-sdk-v1.9.0) (2026-11-23)
